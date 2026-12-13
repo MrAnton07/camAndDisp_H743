@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include <OV7670.h>
 #include <st7789.h>
+#include "face_detector.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -50,8 +51,14 @@ I2C_HandleTypeDef hi2c1;
 SPI_HandleTypeDef hspi1;
 
 /* USER CODE BEGIN PV */
-uint32_t frame_buffer[OV7670_QVGA_WIDTH * OV7670_QVGA_HEIGHT/2];
-uint8_t new_capture = 0;
+__attribute__((aligned(32))) uint32_t frame_buffer[OV7670_QVGA_WIDTH * OV7670_QVGA_HEIGHT/2];
+static volatile uint8_t new_capture;
+typedef struct {
+    uint32_t frames, faces, inference_ms, display_ms, period_ms, capture_errors;
+    uint32_t core_hz, sequence;
+} FaceStats;
+__attribute__((aligned(32))) volatile FaceStats face_stats;
+static FaceBox faces[FACE_LIMIT];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -63,7 +70,7 @@ static void MX_DCMI_Init(void);
 static void MX_I2C1_Init(void);
 static void MX_SPI1_Init(void);
 /* USER CODE BEGIN PFP */
-static void onFrameCallback();
+static void onFrameCallback(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -91,6 +98,8 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+  SCB_EnableICache();
+  SCB_EnableDCache();
 
   /* USER CODE END Init */
 
@@ -98,6 +107,9 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+  __HAL_RCC_D2SRAM1_CLK_ENABLE();
+  __HAL_RCC_D2SRAM2_CLK_ENABLE();
+  __HAL_RCC_D2SRAM3_CLK_ENABLE();
 
   /* USER CODE END SysInit */
 
@@ -110,7 +122,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HAL_GPIO_WritePin( BLK_GPIO_Port, BLK_Pin, GPIO_PIN_SET );
   ST7789_Init();
-  ST7789_rotation( 2 );
+  ST7789_rotation(1);
 
   HAL_GPIO_WritePin(CAMERA_PWR_DWN_GPIO_Port, CAMERA_PWR_DWN_Pin, GPIO_PIN_RESET);
   ov7670_init(&hdcmi, &hdma_dcmi, &hi2c1);
@@ -122,26 +134,43 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   ov7670_write(0x12, 0x14);
-//  ST7789_SendData(ST7789_MADCTL_BGR);
+  face_stats.core_hz = SystemCoreClock;
+  uint32_t previous = HAL_GetTick();
   while (1)
   {
-//	if (new_capture) ILI9341_Draw_Image_From_OV7670((unsigned char*) frame_buffer);
-	if (new_capture) {
-//		ST7789_Clear();
-//		ST7789_DrawCircle(100, 100, 50, RGB565(255, 0, 0));
-		ST7789_DrawImage(0, 0, 320, 240, (uint16_t *)frame_buffer);
-		ST7789_Update();
-		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	}
-//	if (HAL_GPIO_ReadPin(BTN2_GPIO_Port, BTN2_Pin) == 0) HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	if (HAL_GPIO_ReadPin(BTN2_GPIO_Port, BTN2_Pin) == 0){
-	    //ov7670_startCap(OV7670_CAP_SINGLE_FRAME, (uint32_t)frame_buffer);
-//		HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
-	    ov7670_startCap(OV7670_CAP_SINGLE_FRAME, (uint32_t)frame_buffer);
+    new_capture = 0;
+    SCB_InvalidateDCache_by_Addr((uint32_t *)frame_buffer, sizeof(frame_buffer));
+    if (ov7670_startCap(OV7670_CAP_SINGLE_FRAME, (uint32_t)frame_buffer) != HAL_OK) {
+      face_stats.capture_errors++;
+      continue;
     }
-//	ST7789_FillScreen(RGB565(0, 255, 0));
-	ST7789_Update();
-	ov7670_startCap(OV7670_CAP_SINGLE_FRAME, (uint32_t)frame_buffer);
+    uint32_t started = HAL_GetTick();
+    while (!new_capture && HAL_GetTick() - started < 500) {}
+    if (!new_capture) {
+      face_stats.capture_errors++;
+      continue;
+    }
+    SCB_InvalidateDCache_by_Addr((uint32_t *)frame_buffer, sizeof(frame_buffer));
+    uint32_t captured = HAL_GetTick();
+    int count = face_detect((const uint16_t *)frame_buffer, faces);
+    uint32_t detected = HAL_GetTick();
+
+    ST7789_DrawCameraPortrait((const uint16_t *)frame_buffer);
+    for (int i = 0; i < count; i++) {
+      FaceBox b = faces[i];
+      ST7789_DrawRectangle(b.x1, b.y1, b.x2, b.y2, ST7789_GREEN);
+    }
+    ST7789_Update();
+    uint32_t shown = HAL_GetTick();
+    face_stats.faces = count;
+    face_stats.inference_ms = detected - captured;
+    face_stats.display_ms = shown - detected;
+    face_stats.period_ms = shown - previous;
+    face_stats.frames++;
+    face_stats.sequence = face_stats.frames;
+    SCB_CleanDCache_by_Addr((uint32_t *)&face_stats, sizeof(face_stats));
+    previous = shown;
+    HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -436,7 +465,7 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-static void onFrameCallback(){
+static void onFrameCallback(void){
 	new_capture = 1;
 }
 

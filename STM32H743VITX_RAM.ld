@@ -138,6 +138,8 @@ SECTIONS
     _edata = .;        /* define a global symbol at data end */
   } >DTCMRAM AT> RAM_EXEC
 
+  .face_arena (NOLOAD) : { . = ALIGN(32); *(.face_arena) } >RAM_D2
+
   /* Uninitialized data section */
   . = ALIGN(4);
   .bss :

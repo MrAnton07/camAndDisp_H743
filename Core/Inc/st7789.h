@@ -284,6 +284,7 @@ extern uint16_t ST7789_Y_Start;
 
 
 void ST7789_Init(void);
+void ST7789_DrawCameraPortrait(const uint16_t *camera);
 void ST7789_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data);	
 void ST7789_HardReset(void);
 void ST7789_SleepModeEnter( void );

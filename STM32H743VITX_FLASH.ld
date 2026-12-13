@@ -139,6 +139,8 @@ SECTIONS
     _edata = .;        /* define a global symbol at data end */
   } >RAM_D1 AT> FLASH
 
+  .face_arena (NOLOAD) : { . = ALIGN(32); *(.face_arena) } >RAM_D2
+
   /* Uninitialized data section */
   . = ALIGN(4);
   .bss :

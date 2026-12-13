@@ -20,7 +20,7 @@ uint16_t ST7789_Height = 320;
 
 #if FRAME_BUFFER
 // массив буфер кадра
-	uint16_t buff_frame[ST7789_WIDTH*ST7789_HEIGHT] = { 0x0000, };
+	__attribute__((aligned(32))) uint16_t buff_frame[ST7789_WIDTH*ST7789_HEIGHT] = { 0x0000, };
 #endif
 
 static void ST7789_ExecuteCommandList(const uint8_t *addr);
@@ -188,6 +188,13 @@ static void ST7789_ExecuteCommandList(const uint8_t *addr) {
 //==============================================================================
 // Процедура вывода цветного изображения на дисплей
 //==============================================================================
+void ST7789_DrawCameraPortrait(const uint16_t *camera) {
+    /* Same rotation as the detector. LCD SPI sends the high byte first. */
+    for (int y = 0; y < 320; y++)
+        for (int x = 0; x < 240; x++)
+            buff_frame[y * 240 + x] = __REV16(camera[x * 320 + 319 - y]);
+}
+
 void ST7789_DrawImage(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t* data) {
 	
     if((x >= ST7789_Width) || (y >= ST7789_Height)){
@@ -2100,7 +2107,9 @@ void ST7789_DrawArc(int16_t x0, int16_t y0, int16_t radius, int16_t startAngle, 
 		
 			ST7789_Select();
 		
-			ST7789_SendDataMASS((uint8_t*)buff_frame, sizeof(uint16_t)*ST7789_Width*ST7789_Height);
+			/* Publish the exact LCD frame in SRAM for SWD readback. */
+            SCB_CleanDCache_by_Addr((uint32_t *)buff_frame, sizeof(buff_frame));
+            ST7789_SendDataMASS((uint8_t*)buff_frame, sizeof(uint16_t)*ST7789_Width*ST7789_Height);
 		
 			ST7789_Unselect();
 	}

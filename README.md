@@ -1,43 +1,55 @@
-# Демо-проект по объединению TFT дисплея ST7789V, STM32H743 и камеры OV7670
-![](./images/preview.jpg)
-Данный проект можно считать гайдом по сборке системы из дисплея 2.4 TFT LCD 320x240 ST7789V, камеры OV7670 и контроллера STM32H743VIT6 в образовательных целях или в качестве узла в каком - то более серьёзном проекте.
+# Дистилляция YOLO для STM32H743
 
-## Для начала взглянем на схему подключения:
-![PINOUT STM32](./images/H743_config.png)
+Камера OV7670 снимает кадр 320×240 в RGB565. STM32H743VIT6 поворачивает его, уменьшает до 120×160, запускает собственную свёрточную сеть и рисует зелёные рамки на ST7789. Сеть обучена с нуля на предсказаниях YOLOv8l-face. Во время работы плата автономна. Определение личности в эту версию не входит.
 
-## На схеме видны пины подключения дисплея и камеры соответсвтенно:
-### Камера -> STM32H743:
-3.3V -> 3.3V <br>
-GND -> GND <br>
-SCL -> I2C1_SCL - Соответствующие пины см. на картинке <br>
-SDA -> I2C1_SDA <br>
-VS -> DCMI_VSYNC <br>
-HS -> DCMI_HSYNC <br>
-PCLK -> DCMI_PIXCLK <br>
-MCLK -> MCLK_Pin <br>
-D0 ... D7 -> DCMI_D0 ... DCMI_D7 <br>
-RST -> CAMERA_RESET <br>
-PWNN -> CAMERA_PWR_DWN <br>
+![Стенд](images/preview.jpg)
 
-Замечу, что пины PB6, PB9 (SCL и SDA) необходимо через резисторы 1KОм подключить к 3.3V <br>
+В сборке по умолчанию используются INT8, повторное использование буферов и DSP-инструкции Cortex-M7. На нашем стенде поиск лиц вместе с подготовкой входа занял 56 мс, полный цикл обновления экрана — 192 мс. На 285 фотографиях FDDB сеть нашла 340 из 542 лиц. Для маленьких лиц лучше показала себя доступная в проекте YuNet.
 
+- [Обучение с нуля, контрольный опыт и экспорт весов](ml/README.md)
+- [Установка инструментов для замеров и проверка через ST-Link](tools/README.md)
+- [Качество, профилирование, ограничения и исходные замеры](results/README.md)
 
-### TFT Дисплей -> STM32H743:
-T_IRQ, T_DO, T_DIN, T_CS, T_CLK, SDO(MISO) Оставляем без подключения, в этом проекте они нам не нужны (Эти пины нужны для подключения функционала тач-скрина) <br> 
+## Сборка и прошивка
 
-LED -> LED <br>
-SCK -> SPI1_SCK <br>
-SDI(MOSI) -> SPI1_MOSI <br>
-DC -> DC <br>
-RESET -> RES <br>
-CS -> CS <br>
-GND -> GND <br>
-VCC -> 3.3V <br>
+Проверено в Windows x64 со STM32CubeIDE 2.1.1 и GNU Tools for STM32 14.3.rel1. Установите [STM32CubeIDE](https://www.st.com/en/development-tools/stm32cubeide.html) с драйвером ST-Link и [Git](https://git-scm.com/download/win). Веса обеих сетей уже находятся в `Core/Inc`. Для сборки достаточно IDE.
 
-## После подключения всех модулей, необходимо настроить МК
-### Для начала настроим тактирование
+```powershell
+git clone -b feature/yunet-int8-distillation https://github.com/MrAnton07/camAndDisp_H743.git
+cd camAndDisp_H743
+```
 
-![](./images/CLK1.png)
-![](./images/CLK2.png)
+1. В CubeIDE выберите File → Import → General → Existing Projects into Workspace. Укажите папку с файлом `.project` и выберите `H743_Vision`. Используйте отдельную папку workspace. Сохраните имеющиеся настройки и исходники без перегенерации из `.ioc`.
+2. Выберите Project → Build Configurations → Set Active → Release, затем Build Project. Результат — `Release/H743_Vision.elf`. Внешняя память не нужна.
+3. Подключите SWDIO, SWCLK, GND, опорное напряжение и NRST адаптера ST-Link. Предварительно сохраните текущую прошивку. Пример PowerShell использует утилиту из CubeIDE. При отдельной установке [STM32CubeProgrammer](https://www.st.com/en/development-tools/stm32cubeprog.html) задайте путь к его CLI.
 
-Далее подключим интерфейсы I2S, SPI, DCMI (см на схеме подключения)
+```powershell
+$ide = 'C:\ST\STM32CubeIDE_2.1.1\STM32CubeIDE'
+$cli = (Get-ChildItem "$ide/plugins/*/tools/bin/STM32_Programmer_CLI.exe").FullName
+$backup = "backup-$(Get-Date -Format yyyyMMdd-HHmmss).bin"
+& $cli -c port=SWD mode=HOTPLUG -u 0x08000000 0x200000 $backup
+if ($LASTEXITCODE -ne 0 -or (Get-Item $backup).Length -ne 2097152) { throw 'Backup failed' }
+& $cli -c port=SWD mode=UR -d Release/H743_Vision.elf -v -rst
+```
+
+Последняя команда заменяет прошивку. После сброса на экране должен появиться видеопоток. Для отката используйте `& $cli -c port=SWD mode=UR -d $backup 0x08000000 -v -rst` с путём к сохранённому файлу.
+
+## Подключение стенда
+
+STM32H743VIT6 с HSE 25 МГц, общая земля, логические уровни 3,3 В. [Схема выводов](images/H743_config.png).
+
+| Узел | Линии модуля | Выводы STM32 в том же порядке |
+|---|---|---|
+| OV7670 | SCL, SDA | PB6, PB9 с подтяжкой каждой линии к 3,3 В через 1 кОм |
+| OV7670 | VSYNC, HSYNC, PCLK, MCLK | PB7, PA4, PA6, PA8 |
+| OV7670 | D0…D7 | PC6, PC7, PC8, PC9, PE4, PD3, PE5, PE6 |
+| OV7670 | RST, PWDN | PD7, PB5 |
+| ST7789V 2,4″ | SCK, MOSI, DC, RST | PA5, PA7, PD13, PD12 |
+| ST7789V | CS | На стенде PB12 с подтяжкой вниз, дисплей выбран постоянно |
+| ST7789V | BLK | PA15 для управления подсветкой через логический вход или драйвер |
+
+Проверьте питание конкретных модулей. При пустом экране проверьте CS и подсветку, при отсутствии кадров — синхронизацию камеры и подтяжки I²C. Счётчик ошибок доступен в `face_stats`.
+
+## Выбор детектора
+
+В [detector_config.h](Core/Inc/detector_config.h) установите `USE_STUDENT=0` для YuNet с подгонкой рамок. Для собственной сети используйте `USE_STUDENT=1`. После смены варианта выполните Clean и Build. Для воспроизведения экспериментов с памятью и скоростью удобнее [скрипт вариантов](tools/README.md).

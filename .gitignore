@@ -1,1 +1,12 @@
 /Debug/
+/Release/
+/.venv/
+/.metadata/
+/data/
+/run/
+__pycache__/
+*.py[cod]
+*.onnx
+*.dll
+*.bin
+/PennFudanPed.zip
